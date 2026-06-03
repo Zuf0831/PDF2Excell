@@ -1,23 +1,3 @@
-"""
-PDF -> Excel converter (Web app version)
-========================================
-
-Same extraction logic as the desktop `pdf_to_excel.py`, but runs in the
-browser via Streamlit. Users upload a PDF and download an .xlsx — no local
-Python install needed.
-
-----------------------------------------------------------------------
-Run locally:
-    pip install -r requirements.txt
-    streamlit run streamlit_app.py
-
-Deploy free (no server to manage):
-    1. Push this folder to a GitHub repo.
-    2. Go to https://share.streamlit.io -> "New app".
-    3. Pick the repo and set the main file to: streamlit_app.py
-    4. Click Deploy. Streamlit reads requirements.txt automatically.
-----------------------------------------------------------------------
-"""
 
 import io
 
@@ -33,8 +13,7 @@ st.set_page_config(page_title="PDF → Excel Converter", page_icon="📄")
 
 st.title("📄 PDF → Excel Converter")
 st.caption(
-    "Upload a customs PIB (BC 2.0) PDF and download the goods line items "
-    "as an Excel file. Nothing is stored — files live only in memory."
+    "Upload a customs PDF and download Your Excel File."
 )
 
 uploaded = st.file_uploader("Choose a PDF file", type=["pdf"])
