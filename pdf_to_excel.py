@@ -50,10 +50,9 @@ def _crop_text(page, top, bottom, x0, x1):
     return page.crop((x0, top, x1, bottom)).extract_text() or ""
 
 
-def extract_data(pdf_path):
+def _raw_line_items(pdf):
     """
-    Extract the goods line items from an Indonesian customs PIB (BC 2.0)
-    document and return them as a list of dicts (one dict = one Excel row).
+    Yield one raw dict per goods line item found in the PDF.
 
     The line items live on the "LEMBAR LANJUTAN" page(s). Their text columns
     overlap when read linearly, so instead of parsing raw text we slice each
@@ -65,60 +64,154 @@ def extract_data(pdf_path):
         x 483 - 560  : Nilai Pabean
 
     Each item occupies one row band, detected by the "Pos Tarif" label.
+    Values are returned exactly as found (Merk/Tipe keep their labels, Qty
+    keeps its raw "10,000.0000" form); callers format them as they wish.
     """
-    records = []
     counter = 0
+    for page in pdf.pages:
+        words = page.extract_words()
+        # Each item row starts with a "Pos Tarif" label on the left side.
+        starts = sorted(
+            w["top"] for w in words
+            if w["text"] == "Tarif" and w["x0"] < 60
+        )
+        if not starts:
+            continue
+
+        for i, top in enumerate(starts):
+            bottom = starts[i + 1] - 1 if i + 1 < len(starts) else page.height
+            top -= 2
+
+            left = _crop_text(page, top, bottom, 0, 210)
+            mid = _crop_text(page, top, bottom, 210, 398)
+            qty_band = _crop_text(page, top, bottom, 398, 483)
+            nilai_band = _crop_text(page, top, bottom, 483, 560)
+
+            pos = re.search(r"Pos Tarif\s*:\s*(\d+)", left)
+            uraian = re.search(r"Uraian\s*:\s*(.*?)\s*Merk\s*:", left, re.S)
+            merk = re.search(r"(Merk\s*:\s*[^,]+)", left)
+            tipe = re.search(r"(Tipe\s*:\s*[^,]+)", left)
+            negara = re.search(r"Negara\s*:\s*([A-Za-z ]+?)\s*\(", left)
+
+            bm = re.search(r"BM\s+([\d.]+%)", mid)
+            pph = re.search(r"PPH\s+([\d.]+%)", mid)
+            ppn = re.search(r"PPN\s+([\d.]+%)", mid)
+
+            qty = re.search(r"([\d,]+\.\d+)", qty_band)
+            sat = re.search(r"\(([A-Z]+)\)", qty_band)
+            nilai = re.search(r"([\d,]+\.\d+)", nilai_band)
+
+            counter += 1
+            yield {
+                "No": counter,
+                "Pos Tarif": pos.group(1) if pos else "",
+                "Uraian": re.sub(r"\s+", " ", uraian.group(1)).strip() if uraian else "",
+                "Merk": merk.group(1).strip() if merk else "",
+                "Tipe": tipe.group(1).strip() if tipe else "",
+                "Negara Asal": negara.group(1).strip() if negara else "",
+                "BM (%)": bm.group(1) if bm else "",
+                "PPN (%)": ppn.group(1) if ppn else "",
+                "PPH (%)": pph.group(1) if pph else "",
+                "Qty": qty.group(1) if qty else "",
+                "Satuan": sat.group(1) if sat else "",
+                "Nilai Pabean": nilai.group(1) if nilai else "",
+            }
+
+
+def extract_data(pdf_path):
+    """
+    CONVERTER V1 — return the goods line items as a list of dicts
+    (one dict = one Excel row), in the original/raw style: Merk and Tipe
+    keep their "Merk:"/"Tipe:" labels and Qty keeps its raw form.
+    """
     with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
-            words = page.extract_words()
-            # Each item row starts with a "Pos Tarif" label on the left side.
-            starts = sorted(
-                w["top"] for w in words
-                if w["text"] == "Tarif" and w["x0"] < 60
-            )
-            if not starts:
-                continue
+        return list(_raw_line_items(pdf))
 
-            for i, top in enumerate(starts):
-                bottom = starts[i + 1] - 1 if i + 1 < len(starts) else page.height
-                top -= 2
 
-                left = _crop_text(page, top, bottom, 0, 210)
-                mid = _crop_text(page, top, bottom, 210, 398)
-                qty_band = _crop_text(page, top, bottom, 398, 483)
-                nilai_band = _crop_text(page, top, bottom, 483, 560)
+def _strip_label(value):
+    """'Merk: VIVO' -> 'VIVO'; 'Tipe: B-X3' -> 'B-X3'."""
+    return re.sub(r"^\s*\w+\s*:\s*", "", value).strip()
 
-                pos = re.search(r"Pos Tarif\s*:\s*(\d+)", left)
-                uraian = re.search(r"Uraian\s*:\s*(.*?)\s*Merk\s*:", left, re.S)
-                merk = re.search(r"(Merk\s*:\s*[^,]+)", left)
-                tipe = re.search(r"(Tipe\s*:\s*[^,]+)", left)
-                negara = re.search(r"Negara\s*:\s*([A-Za-z ]+?)\s*\(", left)
 
-                bm = re.search(r"BM\s+([\d.]+%)", mid)
-                pph = re.search(r"PPH\s+([\d.]+%)", mid)
-                ppn = re.search(r"PPN\s+([\d.]+%)", mid)
+def _qty_to_int(value):
+    """'10,000.0000' -> '10000'; '5' -> '5'. Falls back to raw on failure."""
+    if not value:
+        return value
+    try:
+        return str(int(float(value.replace(",", ""))))
+    except ValueError:
+        return value
 
-                qty = re.search(r"([\d,]+\.\d+)", qty_band)
-                sat = re.search(r"\(([A-Z]+)\)", qty_band)
-                nilai = re.search(r"([\d,]+\.\d+)", nilai_band)
 
-                counter += 1
-                records.append({
-                    "No": counter,
-                    "Pos Tarif": pos.group(1) if pos else "",
-                    "Uraian": re.sub(r"\s+", " ", uraian.group(1)).strip() if uraian else "",
-                    "Merk": merk.group(1).strip() if merk else "",
-                    "Tipe": tipe.group(1).strip() if tipe else "",
-                    "Negara Asal": negara.group(1).strip() if negara else "",
-                    "BM (%)": bm.group(1) if bm else "",
-                    "PPN (%)": ppn.group(1) if ppn else "",
-                    "PPH (%)": pph.group(1) if pph else "",
-                    "Qty": qty.group(1) if qty else "",
-                    "Satuan": sat.group(1) if sat else "",
-                    "Nilai Pabean": nilai.group(1) if nilai else "",
-                })
+def extract_line_items_v2(pdf):
+    """CONVERTER V2 line items: brand/type without labels, integer Qty."""
+    rows = []
+    for raw in _raw_line_items(pdf):
+        row = dict(raw)
+        row["Merk"] = _strip_label(row["Merk"])
+        row["Tipe"] = _strip_label(row["Tipe"])
+        row["Qty"] = _qty_to_int(row["Qty"])
+        rows.append(row)
+    return rows
 
-    return records
+
+def extract_summary(pdf):
+    """
+    CONVERTER V2 summary (page 1 header/totals) as a list of
+    (label, value) pairs — becomes the second sheet in the V2 Excel file.
+    """
+    def grab(pat, text, flags=0, default=""):
+        m = re.search(pat, text, flags)
+        return m.group(1).strip() if m else default
+
+    def int_str(s):                      # drop decimals, keep thousand commas
+        return s.split(".")[0] if s else s
+
+    def no_comma(s):
+        return s.replace(",", "") if s else s
+
+    def drop_dot0(s):                    # '17475.0' -> '17475'
+        return s[:-2] if s.endswith(".0") else s
+
+    t = pdf.pages[0].extract_text() or ""
+    nomor    = grab(r"Nomor Pengajuan\s*:\s*(\S+)", t)
+    hbl      = grab(r"House-BL/AWB\s*:\s*No\.?\s*(\S+?)\s+Tgl", t)
+    valuta   = grab(r"Valuta\s*:\s*([A-Za-z]+)", t)
+    ndpbm    = grab(r"US DOLLAR\s+([\d.,]+)", t) or grab(r"NDPBM[\s\S]*?([\d.,]+\.\d+)", t)
+    nilai    = grab(r"\bNilai\s*:\s*([A-Za-z]+)", t)
+    nilaicif = grab(r"\bNilai\s*:\s*[A-Za-z]+\s+([\d.,]+)", t)
+    pabean   = grab(r"RP\s+([\d.,]+)", t)
+    bm       = grab(r"\n37\.?\s*BM\s+([\d.,]+)", t)
+    ppn      = grab(r"\n41\.?\s*PPN\s+([\d.,]+)", t)
+    pph      = grab(r"\n43\.?\s*PPh\s+([\d.,]+)", t)
+    total    = grab(r"\n44\.?\s*TOTAL\s+([\d.,]+)", t)
+
+    return [
+        ("Nomor Pengajuan", nomor),
+        ("House-BL/AWB", hbl),
+        ("Valuta", valuta),
+        ("NDPBM", drop_dot0(ndpbm)),
+        ("Nilai", nilai),
+        ("Nilai CIF", no_comma(nilaicif)),
+        ("Nilai Pabean total", ("RP " + pabean) if pabean else ""),
+        ("BM", int_str(bm)),
+        ("PPN", int_str(ppn)),
+        ("PPh", int_str(pph)),
+        ("Total", int_str(total)),
+    ]
+
+
+def extract_data_v2(pdf_path):
+    """
+    CONVERTER V2 — returns a dict with two pieces:
+        {"items": [ {row}, ... ],          # -> Sheet1 (line items)
+         "summary": [ (label, value), ...]}  # -> Sheet2 (document summary)
+    """
+    with pdfplumber.open(pdf_path) as pdf:
+        return {
+            "items": extract_line_items_v2(pdf),
+            "summary": extract_summary(pdf),
+        }
 # ======================================================================
 
 

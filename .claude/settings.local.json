@@ -1,7 +1,12 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python -c ':*)"
+      "Bash(python -c ':*)",
+      "Bash(python -c ' *)",
+      "Bash(rm -f sampleFile/V2_Generated.xlsx sampleFile/GeneratedOutput.xlsx)",
+      "Bash(timeout 22 streamlit run streamlit_app.py --server.headless true --server.port 8601)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:8601/)",
+      "Read(//tmp/**)"
     ]
   }
 }
